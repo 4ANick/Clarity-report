@@ -1,0 +1,265 @@
+# ╔══════════════════════════════════════════════════════════════╗
+# ║         CELL 1 — Install & Configure (run this first)       ║
+# ╚══════════════════════════════════════════════════════════════╝
+
+!pip install requests pandas openpyxl -q
+
+import os
+os.environ["CLARITY_TOKEN"]      = "eyJhbGciOiJSUzI1NiIsImtpZCI6IjQ4M0FCMDhFNUYwRDMxNjdEOTRFMTQ3M0FEQTk2RTcyRDkwRUYwRkYiLCJ0eXAiOiJKV1QifQ.eyJqdGkiOiI2N2U3ZmY1OC00M2JjLTQwYWUtYTM4Yi01NmRmODU5N2MzZWUiLCJzdWIiOiIzMDk4MzIzODQwODQ5MDc3Iiwic2NvcGUiOiJEYXRhLkV4cG9ydCIsIm5iZiI6MTc3OTUyNjc5NiwiZXhwIjo0OTMzMTI2Nzk2LCJpYXQiOjE3Nzk1MjY3OTYsImlzcyI6ImNsYXJpdHkiLCJhdWQiOiJjbGFyaXR5LmRhdGEtZXhwb3J0ZXIifQ.Ogv1qJ-OXWZtuY5PWKVzG4_pv4m4sXbFJbsLK57RpbL_0hplhkvA53ccM5yrNHEKjBKdmD6s5HaxUQynj2zfaSd6kzxrvb-YiII1R6aMkNT11b9H-zhlc0ioBn5he7G2QBnzF-vsce6mK6TScny20LSr3r_yeGYmBaIGYAomskaNYYPz80P8Ii3hnmYEh1HFEN7jmsjTVIy15DSkzLviGetg4XdDJYNQHjvmO97PYvlt_QEwwFdxMFOpgPbxrLtIi16CZJXht0x_IVXelrCTji2rBiBXodmR-jBhofN0h_UlRVk_U8dYPPg9clQT8uLjmFcYOpLVyt28Si0ipfrk2w"
+os.environ["CLARITY_PROJECT_ID"] = "ui9ibmhnsl"
+
+print("✅ Setup complete. Run Cell 2 next.")
+
+
+# ╔══════════════════════════════════════════════════════════════╗
+# ║   CELL 2a — DIAGNOSTIC: run ONE request and inspect it       ║
+# ╚══════════════════════════════════════════════════════════════╝
+
+import os, requests, json
+
+CLARITY_TOKEN      = os.environ.get("CLARITY_TOKEN", "")
+CLARITY_PROJECT_ID = os.environ.get("CLARITY_PROJECT_ID", "")
+
+API_URL = "https://www.clarity.ms/export-data/api/v1/project-live-insights"
+HEADERS = {
+    "Authorization": f"Bearer {CLARITY_TOKEN}",
+    "Content-Type": "application/json",
+}
+
+resp = requests.get(API_URL, headers=HEADERS,
+                     params={"numOfDays": 1, "dimension1": "Device"}, timeout=30)
+
+print("Status code:", resp.status_code)
+print("\n--- Relevant response headers ---")
+for k, v in resp.headers.items():
+    if any(s in k.lower() for s in ["rate", "retry", "limit", "quota"]):
+        print(f"  {k}: {v}")
+print("  (no rate-limit headers found)" if not any(
+    any(s in k.lower() for s in ["rate","retry","limit","quota"]) for k in resp.headers) else "")
+
+print("\n--- Response body ---")
+print(resp.text[:1000])
+
+print("\n--- Diagnosis ---")
+if resp.status_code == 200:
+    print("✅ Working! Your token and quota are fine. Proceed to Cell 2b.")
+elif resp.status_code == 429:
+    body_lower = resp.text.lower()
+    if "quota" in body_lower or "daily" in body_lower:
+        print("→ Looks like DAILY QUOTA exhausted. Wait 24h from your first successful")
+        print("  call today, or check usage in the Clarity dashboard under API settings.")
+    elif "retry-after" in [k.lower() for k in resp.headers]:
+        ra = resp.headers.get("Retry-After") or resp.headers.get("retry-after")
+        print(f"→ Short-term throttle. Server says retry after {ra} seconds.")
+    else:
+        print("→ Generic 429 with no clear reason in body/headers.")
+        print("  This is consistent with an IP-LEVEL block on Colab's shared IPs.")
+        print("  Try running this same diagnostic from a non-Colab network")
+        print("  (your own PC / local Jupyter) to confirm.")
+elif resp.status_code == 401:
+    print("→ Token invalid or expired. Get a fresh token from Clarity settings.")
+else:
+    print(f"→ Unexpected status {resp.status_code}. See body above.")
+
+
+# ╔══════════════════════════════════════════════════════════════╗
+# ║   CELL 2b — Full export (only run if Cell 2a returned 200)   ║
+# ╚══════════════════════════════════════════════════════════════╝
+
+import os, sys, time, requests, pandas as pd
+from datetime import datetime
+from openpyxl import load_workbook
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
+from google.colab import files
+
+CLARITY_TOKEN      = os.environ.get("CLARITY_TOKEN", "")
+CLARITY_PROJECT_ID = os.environ.get("CLARITY_PROJECT_ID", "")
+NUM_OF_DAYS        = 3
+OUTPUT_FILE        = f"clarity_report_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+
+API_URL = "https://www.clarity.ms/export-data/api/v1/project-live-insights"
+HEADERS = {
+    "Authorization": f"Bearer {CLARITY_TOKEN}",
+    "Content-Type": "application/json",
+}
+
+QUERIES = [
+    {"sheet": "By Page",              "desc": "Traffic & engagement by page URL",            "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "Url"}},
+    {"sheet": "By Device",            "desc": "Traffic & engagement by device type",          "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "Device"}},
+    {"sheet": "By Country",           "desc": "Traffic & engagement by country",              "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "Country"}},
+    {"sheet": "By Browser",           "desc": "Traffic & engagement by browser",              "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "Browser"}},
+    {"sheet": "By OS",                "desc": "Traffic & engagement by operating system",     "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "OS"}},
+    {"sheet": "Page x Device",        "desc": "Page URLs crossed with device type",           "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "Url", "dimension2": "Device"}},
+    {"sheet": "Page x Country",       "desc": "Page URLs crossed with country",               "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "Url", "dimension2": "Country"}},
+    {"sheet": "Device x Country",     "desc": "Device type crossed with country",             "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "Device", "dimension2": "Country"}},
+    {"sheet": "Page x Device x Country", "desc": "Full 3-dimension breakdown",               "params": {"numOfDays": NUM_OF_DAYS, "dimension1": "Url", "dimension2": "Device", "dimension3": "Country"}},
+]
+
+# ── Fail-fast fetch: no blind retries, full diagnostics on failure ──
+def fetch(params):
+    try:
+        resp = requests.get(API_URL, headers=HEADERS, params=params, timeout=30)
+        if resp.status_code == 429:
+            ra = resp.headers.get("Retry-After", "unknown")
+            print(f"  ✗ 429 Rate limited (Retry-After: {ra}). Body: {resp.text[:150]}")
+            return None, "rate_limited"
+        if resp.status_code != 200:
+            print(f"  ✗ HTTP {resp.status_code}: {resp.text[:150]}")
+            return None, f"http_{resp.status_code}"
+        return resp.json(), "ok"
+    except Exception as e:
+        print(f"  ✗ Error: {e}")
+        return None, "exception"
+
+def flatten(data):
+    rows = []
+    if not isinstance(data, list):
+        return rows
+    for block in data:
+        metric = block.get("metricName", "Unknown")
+        for item in block.get("information", []):
+            row = {"Metric": metric}
+            row.update(item)
+            rows.append(row)
+    return rows
+
+def style_sheet(ws, title, desc):
+    ws.insert_rows(1)
+    ws.insert_rows(1)
+    ws["A1"] = title
+    ws["A1"].font = Font(bold=True, size=13, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", start_color="1F3864")
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 28
+    ws["A2"] = desc
+    ws["A2"].font = Font(italic=True, size=10, color="595959")
+    ws.row_dimensions[2].height = 16
+    max_col = ws.max_column
+    if max_col > 1:
+        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max_col)
+        ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=max_col)
+    thin = Side(style="thin", color="FFFFFF")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    for cell in ws[3]:
+        cell.fill = PatternFill("solid", start_color="2E75B6")
+        cell.font = Font(bold=True, color="FFFFFF", size=10)
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        cell.border = border
+    ws.row_dimensions[3].height = 22
+    light = PatternFill("solid", start_color="EBF3FB")
+    for i, row in enumerate(ws.iter_rows(min_row=4, max_row=ws.max_row)):
+        for cell in row:
+            if i % 2 == 0:
+                cell.fill = light
+            cell.alignment = Alignment(vertical="center")
+    for col in ws.columns:
+        col_letter = get_column_letter(col[0].column)
+        max_len = max((len(str(cell.value or "")) for cell in col), default=10)
+        ws.column_dimensions[col_letter].width = min(max_len + 4, 45)
+    ws.freeze_panes = "A4"
+
+def add_summary_sheet(wb, results):
+    ws = wb.create_sheet("Summary", 0)
+    ws["A1"] = "Microsoft Clarity Export Report"
+    ws["A1"].font = Font(bold=True, size=16, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", start_color="1F3864")
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center")
+    ws.row_dimensions[1].height = 36
+    ws.merge_cells("A1:D1")
+    meta = [
+        ("Generated",     datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+        ("Data window",   f"Last {NUM_OF_DAYS} day(s)"),
+        ("API calls used",f"{len(results)} / 10"),
+        ("Output file",   OUTPUT_FILE),
+    ]
+    for i, (k, v) in enumerate(meta, start=2):
+        ws[f"A{i}"] = k
+        ws[f"A{i}"].font = Font(bold=True, color="2E75B6")
+        ws[f"B{i}"] = v
+        ws.row_dimensions[i].height = 18
+    ws.append([])
+    hrow = len(meta) + 3
+    for col, label in enumerate(["Sheet", "Description", "Rows", "Status"], start=1):
+        cell = ws.cell(hrow, col, label)
+        cell.font = Font(bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", start_color="2E75B6")
+    ws.row_dimensions[hrow].height = 20
+    light = PatternFill("solid", start_color="EBF3FB")
+    for i, r in enumerate(results):
+        row_i = hrow + 1 + i
+        for col, val in enumerate([r["sheet"], r["desc"], r["rows"], "✓ OK" if r["success"] else "✗ Failed"], start=1):
+            cell = ws.cell(row_i, col, val)
+            if i % 2 == 0:
+                cell.fill = light
+    for col, width in [("A", 22), ("B", 55), ("C", 10), ("D", 12)]:
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = "A2"
+
+if not CLARITY_TOKEN or "PASTE" in CLARITY_TOKEN:
+    print("❌ CLARITY_TOKEN not set. Go back to Cell 1 and paste your token.")
+    raise SystemExit()
+if not CLARITY_PROJECT_ID or "PASTE" in CLARITY_PROJECT_ID:
+    print("❌ CLARITY_PROJECT_ID not set. Go back to Cell 1 and paste your Project ID.")
+    raise SystemExit()
+
+print(f"\n{'='*55}")
+print("  Microsoft Clarity — Full Data Export")
+print(f"  Data window : last {NUM_OF_DAYS} day(s)")
+print(f"  API calls   : {len(QUERIES)} of 10 daily limit")
+print(f"{'='*55}\n")
+
+writer  = pd.ExcelWriter(OUTPUT_FILE, engine="openpyxl")
+results = []
+abort = False
+
+for i, q in enumerate(QUERIES, start=1):
+    if abort:
+        print(f"[{i}/{len(QUERIES)}] Skipped '{q['sheet']}' — aborted after rate limit")
+        results.append({"sheet": q["sheet"], "desc": q["desc"], "rows": 0, "success": False})
+        pd.DataFrame({"Note": ["Skipped — aborted after rate limit on earlier query."]}).to_excel(
+            writer, sheet_name=q["sheet"], index=False, startrow=2)
+        continue
+
+    print(f"[{i}/{len(QUERIES)}] Fetching '{q['sheet']}' ...")
+    raw, status = fetch(q["params"])
+    rows = flatten(raw) if raw else []
+    success = bool(rows)
+
+    if status == "rate_limited":
+        print("  → Aborting remaining queries (no point retrying — see diagnosis above).")
+        abort = True
+
+    if rows:
+        df = pd.DataFrame(rows)
+        df.columns = [c.replace("_", " ").title() for c in df.columns]
+        df.to_excel(writer, sheet_name=q["sheet"], index=False, startrow=2)
+        print(f"   ✓ {len(df)} rows written")
+    else:
+        pd.DataFrame({"Note": [f"No data returned ({status})."]}).to_excel(
+            writer, sheet_name=q["sheet"], index=False, startrow=2)
+        print("   ✗ No data returned")
+
+    results.append({"sheet": q["sheet"], "desc": q["desc"], "rows": len(rows), "success": success})
+    if i < len(QUERIES) and not abort:
+        time.sleep(3)  # gentler pacing than 1s
+
+writer.close()
+
+print("\nApplying formatting...")
+wb = load_workbook(OUTPUT_FILE)
+add_summary_sheet(wb, results)
+for q in QUERIES:
+    if q["sheet"] in wb.sheetnames:
+        style_sheet(wb[q["sheet"]], q["sheet"], q["desc"])
+wb.save(OUTPUT_FILE)
+
+total = sum(r["rows"] for r in results)
+ok    = sum(1 for r in results if r["success"])
+print(f"\n{'='*55}")
+print(f"  {'✅' if ok else '⚠️'} {ok}/{len(QUERIES)} queries succeeded")
+print(f"  Total rows : {total:,}")
+print(f"  File       : {OUTPUT_FILE}")
+print(f"{'='*55}")
+print("\n⬇️  Downloading your Excel file now...")
+files.download(OUTPUT_FILE)
